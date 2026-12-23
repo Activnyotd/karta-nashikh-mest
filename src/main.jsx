@@ -59,8 +59,9 @@ function App(){
   const [draft,setDraft]=useState(null);
   const [editingPlace,setEditingPlace]=useState(null);
   const [adding,setAdding]=useState(false);
-  const [photo,setPhoto]=useState(null);
-  const [photoPreview,setPhotoPreview]=useState('');
+  const [photos,setPhotos]=useState([]);
+  const [photoPreviews,setPhotoPreviews]=useState([]);
+  const [existingPhotoUrls,setExistingPhotoUrls]=useState([]);
   const [notice,setNotice]=useState('');
   const [loading,setLoading]=useState(false);
   const [mobilePanel,setMobilePanel]=useState(false);
@@ -171,11 +172,14 @@ function App(){
   const beginAdd=(point=null)=>{
     setPlacing(false);setChoosingLocation(false);
     setDraft({lat:point?.lat??selected?.lat??null,lng:point?.lng??selected?.lng??null,town:selected?.town||'',region:'',title:'',description:'',category:'nature'});
-    setEditingPlace(null);setPhoto(null);setPhotoPreview('');setTownSuggestions([]);setModal(true);setAdding(false);
+    setEditingPlace(null);setPhotos([]);setPhotoPreviews([]);setExistingPhotoUrls([]);setTownSuggestions([]);setModal(true);setAdding(false);
   };
   const beginEdit=(place)=>{
     setDraft({lat:place.lat,lng:place.lng,town:place.town||'',region:place.region||'',title:place.title||'',description:place.description||'',category:place.category||'nature'});
-    setEditingPlace(place);setPhoto(null);setPhotoPreview(place.photo_url||'');setTownSuggestions([]);setModal(true);setAdding(false);
+    setEditingPlace(place);
+    const savedPhotos=Array.isArray(place.photo_urls)&&place.photo_urls.length?place.photo_urls:(place.photo_url?[place.photo_url]:[]);
+    setPhotos([]);setPhotoPreviews([]);setExistingPhotoUrls(savedPhotos);
+    setTownSuggestions([]);setModal(true);setAdding(false);
   };
   const chooseDraftLocation=()=>{setChoosingLocation(true);setModal(false);setPlacing(true);setNotice('Выбери новое положение точки на карте. Все заполненные поля сохранятся.');};
   const handleMapPick=(point)=>{
@@ -212,15 +216,17 @@ function App(){
     try{
       let coordinates=(draft.lat!=null&&draft.lng!=null)?{lat:draft.lat,lng:draft.lng}:await resolveTownCoordinates(draft.town,draft.region);
       if(!coordinates){setNotice('Не удалось найти этот город. Выбери точку вручную на карте.');setAdding(false);return;}
-      let photo_url=editingPlace?.photo_url||null;
-      if(photo){
-        const ext=photo.name.split('.').pop().toLowerCase();
+      const uploadedUrls=[];
+      for(const file of photos){
+        const ext=file.name.split('.').pop().toLowerCase();
         const path=`${crypto.randomUUID()}.${ext}`;
-        const {error:upErr}=await supabase.storage.from('place-photos').upload(path,photo,{upsert:false,contentType:photo.type});
+        const {error:upErr}=await supabase.storage.from('place-photos').upload(path,file,{upsert:false,contentType:file.type});
         if(upErr)throw upErr;
-        photo_url=supabase.storage.from('place-photos').getPublicUrl(path).data.publicUrl;
+        uploadedUrls.push(supabase.storage.from('place-photos').getPublicUrl(path).data.publicUrl);
       }
-      const payload={title:draft.title.trim(),town:draft.town.trim(),region:draft.region?.trim()||'',description:draft.description.trim(),category:draft.category,lat:coordinates.lat,lng:coordinates.lng,photo_url};
+      const allPhotoUrls=[...existingPhotoUrls,...uploadedUrls];
+      const photo_url=allPhotoUrls[0]||null;
+      const payload={title:draft.title.trim(),town:draft.town.trim(),region:draft.region?.trim()||'',description:draft.description.trim(),category:draft.category,lat:coordinates.lat,lng:coordinates.lng,photo_url,photo_urls:allPhotoUrls};
       let data,error;
       if(editingPlace){
         ({data,error}=await supabase.from('places').update(payload).eq('id',editingPlace.id).select().single());
@@ -235,11 +241,19 @@ function App(){
     finally{setAdding(false);}
   };
 
-  const handlePhoto=(f)=>{
-    if(!f)return;
-    if(!f.type.startsWith('image/')){setNotice('Можно загрузить только изображение.');return;}
-    if(f.size>5*1024*1024){setNotice('Размер фотографии — не более 5 МБ.');return;}
-    setPhoto(f);setPhotoPreview(URL.createObjectURL(f));
+  const handlePhoto=(fileList)=>{
+    const files=Array.from(fileList||[]);
+    if(!files.length)return;
+    const valid=[];
+    for(const file of files){
+      if(!file.type.startsWith('image/')){setNotice('Можно загрузить только изображения.');continue;}
+      if(file.size>5*1024*1024){setNotice(`Файл «${file.name}» больше 5 МБ и пропущен.`);continue;}
+      valid.push(file);
+    }
+    if(valid.length){
+      setPhotos(current=>[...current,...valid]);
+      setPhotoPreviews(current=>[...current,...valid.map(file=>URL.createObjectURL(file))]);
+    }
   };
 
   const toggleHidden=async(place)=>{
@@ -294,7 +308,7 @@ function App(){
         <div className="category-list"><button className={`category-chip ${category==='all'?'chosen':''}`} onClick={()=>setCategory('all')}><span className="category-dot all-dot"><Compass size={15}/></span>Все места</button>{categories.map(c=>{const Icon=c.icon;return <button key={c.id} className={`category-chip ${category===c.id?'chosen':''}`} onClick={()=>setCategory(category===c.id?'all':c.id)}><span className="category-dot" style={{'--cat':c.color}}><Icon size={15}/></span>{c.name}</button>;})}</div>
         <div className="places-head"><div><span className="eyebrow">НА КАРТЕ</span><h2>Интересные места <small>{visible.length}</small></h2></div></div>
         {isModerator&&<div className="moderation-filter"><label><input type="checkbox" checked={showHidden} onChange={e=>setShowHidden(e.target.checked)}/> Показывать скрытые публикации</label></div>}
-        <div className="place-list">{visible.slice(0,100).map(p=><button className={`place-row ${selected?.id===p.id?'is-selected':''}`} key={p.id} onClick={()=>{setSelected(p);setMobilePanel(false);}}><span className="place-thumb" style={{backgroundImage:p.photo_url||p.photos?.[0]?`url(${p.photo_url||p.photos[0]})`:''}}><MapPin size={20}/></span><span className="place-copy"><b>{p.title}{p.is_hidden?' · скрыто':''}</b><small>{p.town}{p.region?`, ${p.region}`:''}</small><span>{p.description}</span></span><ArrowUpRight size={16} className="row-arrow"/></button>)}{visible.length===0&&<div className="empty-list">Пока здесь нет мест. Стань первым, кто добавит точку!</div>}</div>
+        <div className="place-list">{visible.slice(0,100).map(p=><button className={`place-row ${selected?.id===p.id?'is-selected':''}`} key={p.id} onClick={()=>{setSelected(p);setMobilePanel(false);}}><span className="place-thumb" style={{backgroundImage:p.photo_urls?.[0]||p.photo_url||p.photos?.[0]?`url(${p.photo_urls?.[0]||p.photo_url||p.photos[0]})`:''}}><MapPin size={20}/></span><span className="place-copy"><b>{p.title}{p.is_hidden?' · скрыто':''}</b><small>{p.town}{p.region?`, ${p.region}`:''}</small><span>{p.description}</span></span><ArrowUpRight size={16} className="row-arrow"/></button>)}{visible.length===0&&<div className="empty-list">Пока здесь нет мест. Стань первым, кто добавит точку!</div>}</div>
         <div className="side-footer"><span><span className="live-dot"/> Карта пополняется путешественниками</span><small>Картографические данные © OpenStreetMap</small></div>
       </aside>
 
@@ -302,7 +316,7 @@ function App(){
         <div className="map-topline"><div className="map-caption"><span className="live-dot"/> <b>Карта наших мест</b><span>·</span><span>{places.length} точек</span></div><div className="map-actions"><button onClick={()=>{setCategory('all');setQuery('');setSelected(null);}}><LocateFixed size={16}/> Обзор</button><button className={`map-add ${placing?'placing':''}`} onClick={()=>{if(placing){setPlacing(false);setChoosingLocation(false);}else beginPlacement();}}><Plus size={16}/> Добавить метку</button></div></div>
         <MapContainer center={[61.5,95]} zoom={3.25} minZoom={2.5} maxZoom={17} scrollWheelZoom zoomControl={true} className="russia-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><ClickToPlace enabled={placing} onPick={handleMapPick}/>{visible.map(p=><Marker key={p.id} position={[p.lat,p.lng]} icon={iconFor(p.category,selected?.id===p.id)} eventHandlers={{click:()=>setSelected(p)}}><Popup><div className="popup-card"><b>{p.title}</b><span>{p.town}</span><button onClick={()=>setSelected(p)}>Открыть место</button></div></Popup></Marker>)}<FlyTo place={selected}/></MapContainer>
         <div className="map-hint"><span className="hint-icon"><MapPin size={16}/></span><span><b>Есть место, которым хочется поделиться?</b><small>Отметь его на карте — пусть о нём узнают другие!</small></span><button onClick={beginPlacement}>Добавить <ArrowUpRight size={15}/></button></div>
-        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className="detail-image" style={{backgroundImage:selected.photo_url||selected.photos?.[0]?`url(${selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}</div><div className="detail-body"><span className="eyebrow">{categories.find(c=>c.id===selected.category)?.name||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-bottom"><span><Heart size={15}/> Место нашей карты</span><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
+        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className="detail-image" style={{backgroundImage:(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])?`url(${selected.photo_urls?.[0]||selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}</div>{(selected.photo_urls?.length>1)&&<div className="detail-photo-strip">{selected.photo_urls.slice(1).map((url,index)=><img key={index} src={url} alt={`Фотография ${index+2}`}/>)}</div>}<div className="detail-body"><span className="eyebrow">{categories.find(c=>c.id===selected.category)?.name||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-bottom"><span><Heart size={15}/> Место нашей карты</span><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
           {isModerator&&!selected.demo&&<div className="moderator-tools"><button onClick={()=>beginEdit(selected)}><Pencil size={15}/> Редактировать</button><button onClick={()=>toggleHidden(selected)}>{selected.is_hidden?<Eye size={15}/>:<EyeOff size={15}/>} {selected.is_hidden?'Показать':'Скрыть'}</button><button className="danger-action" onClick={()=>deletePlace(selected)}><Trash2 size={15}/> Удалить</button></div>}
         </div></div>}
       </section>
@@ -314,7 +328,11 @@ function App(){
       <label className="field-label">Регион <input maxLength="100" value={draft.region||''} onChange={e=>setDraft({...draft,region:e.target.value,lat:null,lng:null})} onBlur={updateTownCoordinates} placeholder="Например, Ростовская область"/></label>
       <div className="field-label">Категория<div className="modal-categories">{categories.map(c=><button type="button" key={c.id} className={draft.category===c.id?'selected':''} onClick={()=>setDraft({...draft,category:c.id})}>{c.name}</button>)}</div></div>
       <label className="field-label">Почему сюда стоит приехать?<textarea required maxLength="600" rows="3" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})} placeholder="Что здесь особенного? Что понравилось именно тебе?"/></label>
-      <div className="field-label">Фотография <span className="optional">необязательно · до 5 МБ</span><label className="upload-box">{photoPreview?<img src={photoPreview}/>:<><ImagePlus size={25}/><b>Добавить фотографию</b><small>JPG, PNG или WEBP</small></>}<input type="file" accept="image/*" onChange={e=>handlePhoto(e.target.files?.[0])}/></label></div>
+      <div className="field-label">Фотографии <span className="optional">необязательно · до 5 МБ каждая</span><label className="upload-box multi-upload"><ImagePlus size={25}/><b>Выбрать фотографии</b><small>Можно выбрать несколько файлов · JPG, PNG или WEBP</small><input type="file" accept="image/*" multiple onChange={e=>{handlePhoto(e.target.files);e.target.value='';}}/></label>
+        {(existingPhotoUrls.length>0||photoPreviews.length>0)&&<div className="photo-preview-grid">
+          {existingPhotoUrls.map((url,index)=><div className="photo-preview-item" key={`old-${index}`}><img src={url} alt={`Фото ${index+1}`}/><button type="button" onClick={()=>setExistingPhotoUrls(items=>items.filter((_,i)=>i!==index))} aria-label="Убрать фотографию"><X size={14}/></button></div>)}
+          {photoPreviews.map((url,index)=><div className="photo-preview-item" key={`new-${index}`}><img src={url} alt={`Новое фото ${index+1}`}/><button type="button" onClick={()=>{setPhotos(items=>items.filter((_,i)=>i!==index));setPhotoPreviews(items=>items.filter((_,i)=>i!==index));}} aria-label="Убрать фотографию"><X size={14}/></button></div>)}
+        </div>}</div>
       <div className="coords-picker"><div className="coords-note"><MapPin size={15}/> {draft.lat!=null&&draft.lng!=null?`Координаты: ${draft.lat.toFixed(4)}, ${draft.lng.toFixed(4)}`:'Координаты ещё не определены — введи город или выбери точку на карте.'}</div><button type="button" className="pick-coords-btn" onClick={chooseDraftLocation}><LocateFixed size={15}/> Выбрать точку на карте</button></div>
       <button className="submit-btn" disabled={adding}>{adding?(editingPlace?'Сохраняем…':'Публикуем…'):<><Plus size={18}/>{editingPlace?'Сохранить изменения':'Опубликовать место'}</>}</button>
       <small className="privacy-note">Публикуя место, ты подтверждаешь, что описание и фото не нарушают права других людей.</small>
