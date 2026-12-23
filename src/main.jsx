@@ -40,11 +40,33 @@ function App(){
  const visible=useMemo(()=>places.filter(p=>(category==='all'||p.category===category)&&(!query||`${p.title} ${p.town} ${p.region}`.toLowerCase().includes(query.toLowerCase()))),[places,category,query]);
  const chooseTown=(s)=>{setQuery(s.name);setSuggestions([]);setSelected({lat:s.lat,lng:s.lng,title:s.name,town:s.name,searchOnly:true});};
  const beginPlacement=()=>{setChoosingLocation(false);setPlacing(true);setNotice('Нажми на карту в том месте, которое хочешь отметить.');};
- const beginAdd=(point=null)=>{setPlacing(false);setChoosingLocation(false);setDraft({lat:point?.lat??selected?.lat??55.75,lng:point?.lng??selected?.lng??37.62,town:selected?.town||'',region:'',title:'',description:'',category:'nature'});setPhoto(null);setPhotoPreview('');setModal(true);setAdding(false);};
+ const beginAdd=(point=null)=>{setPlacing(false);setChoosingLocation(false);setDraft({lat:point?.lat??selected?.lat??null,lng:point?.lng??selected?.lng??null,town:selected?.town||'',region:'',title:'',description:'',category:'nature'});setPhoto(null);setPhotoPreview('');setModal(true);setAdding(false);};
  const chooseDraftLocation=()=>{setChoosingLocation(true);setModal(false);setPlacing(true);setNotice('Выбери новое положение точки на карте. Все заполненные поля сохранятся.');};
  const handleMapPick=(point)=>{if(choosingLocation){setDraft(current=>({...current,...point}));setChoosingLocation(false);setPlacing(false);setModal(true);setNotice('Координаты обновлены. Проверь точку и опубликуй место.');}else{beginAdd(point);}};
- const savePlace=async(e)=>{e.preventDefault(); if(!draft.title.trim()||!draft.description.trim()||!draft.town.trim()||!draft.lat||!draft.lng){setNotice('Заполни название, населённый пункт и описание.');return;} if(!supabase){setNotice('Подключи Supabase по инструкции, чтобы сохранять публикации для всех посетителей.');return;} setAdding(true); try{let photo_url=null; if(photo){const ext=photo.name.split('.').pop().toLowerCase();const path=`${crypto.randomUUID()}.${ext}`;const {error:upErr}=await supabase.storage.from('place-photos').upload(path,photo,{upsert:false,contentType:photo.type});if(upErr)throw upErr;photo_url=supabase.storage.from('place-photos').getPublicUrl(path).data.publicUrl;}
- const {data,error}=await supabase.from('places').insert({title:draft.title.trim(),town:draft.town.trim(),region:draft.region?.trim()||'',description:draft.description.trim(),category:draft.category,lat:draft.lat,lng:draft.lng,photo_url}).select().single(); if(error)throw error;setPlaces(p=>[data,...p]);setSelected(data);setModal(false);setNotice('Место добавлено на карту. Спасибо, что делишься!');}catch(err){console.error(err);setNotice(err.message||'Не удалось сохранить место. Проверь настройки проекта.');}finally{setAdding(false)}};
+ const resolveTownCoordinates=async(town,region='')=>{
+  const q=[town,region,'Россия'].filter(Boolean).join(', ');
+  const response=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=ru&limit=1&q=${encodeURIComponent(q)}`,{headers:{'Accept-Language':'ru'}});
+  if(!response.ok) throw new Error('Не удалось определить координаты города.');
+  const results=await response.json();
+  if(!results.length) return null;
+  const found=results[0];
+  return {lat:Number(found.lat),lng:Number(found.lon),name:found.name||town,region:found.address?.state||region};
+};
+const updateTownCoordinates=async()=>{
+  if(!draft.town.trim()) return;
+  try{
+    const found=await resolveTownCoordinates(draft.town,draft.region);
+    if(!found){setNotice('Город не найден. Проверь название или выбери точку на карте.');return;}
+    setDraft(current=>({...current,lat:found.lat,lng:found.lng,region:current.region||found.region||''}));
+    setSelected({lat:found.lat,lng:found.lng,title:found.name,town:draft.town,searchOnly:true});
+    setNotice(`Координаты города «${draft.town}» определены. При необходимости уточни точку на карте.`);
+  }catch(error){setNotice(error.message||'Не удалось определить координаты города.');}
+};
+const savePlace=async(e)=>{e.preventDefault(); if(!draft.title.trim()||!draft.description.trim()||!draft.town.trim()){setNotice('Заполни название, населённый пункт и описание.');return;} if(!supabase){setNotice('Подключи Supabase по инструкции, чтобы сохранять публикации для всех посетителей.');return;} setAdding(true); try{
+  let coordinates=(draft.lat!=null&&draft.lng!=null)?{lat:draft.lat,lng:draft.lng}:await resolveTownCoordinates(draft.town,draft.region);
+  if(!coordinates){setNotice('Не удалось найти этот город. Выбери точку вручную на карте.');setAdding(false);return;}
+  let photo_url=null; if(photo){const ext=photo.name.split('.').pop().toLowerCase();const path=`${crypto.randomUUID()}.${ext}`;const {error:upErr}=await supabase.storage.from('place-photos').upload(path,photo,{upsert:false,contentType:photo.type});if(upErr)throw upErr;photo_url=supabase.storage.from('place-photos').getPublicUrl(path).data.publicUrl;}
+ const {data,error}=await supabase.from('places').insert({title:draft.title.trim(),town:draft.town.trim(),region:draft.region?.trim()||'',description:draft.description.trim(),category:draft.category,lat:coordinates.lat,lng:coordinates.lng,photo_url}).select().single(); if(error)throw error;setPlaces(p=>[data,...p]);setSelected(data);setModal(false);setNotice('Место добавлено на карту. Спасибо, что делишься!');}catch(err){console.error(err);setNotice(err.message||'Не удалось сохранить место. Проверь настройки проекта.');}finally{setAdding(false)}};
  const handlePhoto=(f)=>{if(!f)return;if(!f.type.startsWith('image/')){setNotice('Можно загрузить только изображение.');return;}if(f.size>5*1024*1024){setNotice('Размер фотографии — не более 5 МБ.');return;}setPhoto(f);setPhotoPreview(URL.createObjectURL(f));};
  return <div className="app-shell">
   <header className="topbar"><a className="brand" href="#"><span className="brand-mark"><Compass size={23}/></span><span><b>Карта <span>наших мест</span></b><small>часть проекта «Активный отдых»</small></span></a><div className="top-search"><Search size={18}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Найти город или место…" onKeyDown={e=>{if(e.key==='Escape')setSuggestions([])}}/>{query&&<button className="clear-search" onClick={()=>{setQuery('');setSuggestions([])}}><X size={15}/></button>}{suggestions.length>0&&<div className="suggestions">{suggestions.map((s,i)=><button key={i} onClick={()=>chooseTown(s)}><MapPin size={16}/><span><b>{s.name}</b><small>{s.full}</small></span></button>)}</div>}</div><button className="add-top" onClick={()=>beginAdd()}><Plus size={18}/> Добавить место</button><button className="mobile-menu" onClick={()=>setMobilePanel(!mobilePanel)}><Menu/></button></header>
@@ -65,12 +87,12 @@ function App(){
   </main>
   {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(false)}}><form className="add-modal" onSubmit={savePlace}><div className="modal-head"><div><span className="eyebrow">ТВОЁ МЕСТО НА КАРТЕ</span><h2>Поделись своим местом</h2><p>Расскажи, почему это место стоит посетить и чем оно тебе запомнилось.</p></div><button type="button" className="detail-close" onClick={()=>setModal(false)}><X/></button></div>
    <label className="field-label">Как называется место?<input required maxLength="90" value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})} placeholder="Например, смотровая площадка…"/></label>
-   <label className="field-label">В каком населённом пункте находится?<input required maxLength="100" value={draft.town} onChange={e=>setDraft({...draft,town:e.target.value})} placeholder="Город, село или посёлок"/></label>
-   <label className="field-label">Регион <input maxLength="100" value={draft.region||''} onChange={e=>setDraft({...draft,region:e.target.value})} placeholder="Например, Республика Алтай"/></label>
+   <label className="field-label">В каком населённом пункте находится?<input required maxLength="100" value={draft.town} onChange={e=>setDraft({...draft,town:e.target.value,lat:null,lng:null})} onBlur={updateTownCoordinates} placeholder="Город, село или посёлок"/></label>
+   <label className="field-label">Регион <input maxLength="100" value={draft.region||''} onChange={e=>setDraft({...draft,region:e.target.value,lat:null,lng:null})} onBlur={updateTownCoordinates} placeholder="Например, Ростовская область"/></label>
    <div className="field-label">Категория<div className="modal-categories">{categories.map(c=><button type="button" key={c.id} className={draft.category===c.id?'selected':''} onClick={()=>setDraft({...draft,category:c.id})}>{c.name}</button>)}</div></div>
    <label className="field-label">Почему сюда стоит приехать?<textarea required maxLength="600" rows="3" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})} placeholder="Что здесь особенного? Что понравилось именно тебе?"/></label>
    <div className="field-label">Фотография <span className="optional">необязательно · до 5 МБ</span><label className="upload-box">{photoPreview?<img src={photoPreview}/>:<><ImagePlus size={25}/><b>Добавить фотографию</b><small>JPG, PNG или WEBP</small></>}<input type="file" accept="image/*" onChange={e=>handlePhoto(e.target.files?.[0])}/></label></div>
-   <div className="coords-picker"><div className="coords-note"><MapPin size={15}/> Координаты: {draft.lat.toFixed(4)}, {draft.lng.toFixed(4)}</div><button type="button" className="pick-coords-btn" onClick={chooseDraftLocation}><LocateFixed size={15}/> Выбрать точку на карте</button></div>
+   <div className="coords-picker"><div className="coords-note"><MapPin size={15}/> {draft.lat!=null&&draft.lng!=null?`Координаты: ${draft.lat.toFixed(4)}, ${draft.lng.toFixed(4)}`:'Координаты ещё не определены — введи город или выбери точку на карте.'}</div><button type="button" className="pick-coords-btn" onClick={chooseDraftLocation}><LocateFixed size={15}/> Выбрать точку на карте</button></div>
    {!supabase&&<div className="setup-warning"><Info size={16}/> Сейчас включён демонстрационный режим. Для публикации на общем сайте подключите базу данных по инструкции в README.</div>}
    <button className="submit-btn" disabled={adding}>{adding?'Публикуем…':<><Plus size={18}/> Опубликовать место</>}</button><small className="privacy-note">Публикуя место, ты подтверждаешь, что описание и фото не нарушают права других людей.</small>
   </form></div>}
