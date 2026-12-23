@@ -25,15 +25,6 @@ const categories = [
   {id:'other',name:'Другое',icon:Sparkles,color:'#c58b54'}
 ];
 
-const demoPlaces = [
-  {id:'demo1',title:'Плато Бермамыт',town:'Карачаевск',region:'Карачаево-Черкесия',description:'Потрясающие панорамы Кавказа и Эльбруса. Особенно красиво на рассвете, когда облака стелются под ногами.',category:'views',lat:43.705,lng:42.441,photos:[],demo:true},
-  {id:'demo2',title:'Куршская коса',town:'Зеленоградск',region:'Калининградская область',description:'Танцующий лес, высокие дюны и бесконечные прогулки у Балтийского моря. Место, где легко забыть о времени.',category:'nature',lat:55.16,lng:20.85,photos:[],demo:true},
-  {id:'demo3',title:'Озеро Кезеной-Ам',town:'Ведено',region:'Чеченская Республика',description:'Горное озеро удивительного бирюзового оттенка.',category:'water',lat:42.77,lng:46.15,photos:[],demo:true},
-  {id:'demo4',title:'Старый город',town:'Выборг',region:'Ленинградская область',description:'Узкие мощёные улочки, средневековая атмосфера и уютные дворики.',category:'architecture',lat:60.713,lng:28.75,photos:[],demo:true},
-  {id:'demo5',title:'Столбы выветривания',town:'Печора',region:'Республика Коми',description:'Удивительные каменные останцы посреди бескрайней тайги.',category:'nature',lat:62.25,lng:59.29,photos:[],demo:true},
-  {id:'demo6',title:'Голубые озёра',town:'Кабардино-Балкария',region:'Кабардино-Балкарская Республика',description:'Цепочка горных озёр с прозрачной водой и выразительными пейзажами.',category:'water',lat:43.22,lng:43.54,photos:[],demo:true}
-];
-
 const iconFor = (cat, active=false) => {
   const c=categories.find(x=>x.id===cat)||categories[5];
   return L.divIcon({className:'custom-pin-wrap',html:`<div class="map-pin ${active?'active':''}" style="--pin:${c.color}"><span></span></div>`,iconSize:[34,42],iconAnchor:[17,38],popupAnchor:[0,-36]});
@@ -50,7 +41,7 @@ function ClickToPlace({enabled,onPick}) {
 }
 
 function App(){
-  const [places,setPlaces]=useState(demoPlaces);
+  const [places,setPlaces]=useState([]);
   const [selected,setSelected]=useState(null);
   const [lightbox,setLightbox]=useState(null);
   const [query,setQuery]=useState('');
@@ -70,6 +61,12 @@ function App(){
   const [choosingLocation,setChoosingLocation]=useState(false);
   const [townSuggestions,setTownSuggestions]=useState([]);
   const [townSearchLoading,setTownSearchLoading]=useState(false);
+  const [likeCounts,setLikeCounts]=useState({});
+  const [likedPlaceIds,setLikedPlaceIds]=useState([]);
+  const [likeBusy,setLikeBusy]=useState(false);
+  const [visitorId]=useState(()=>{
+    try{let id=localStorage.getItem('karta-visitor-id');if(!id){id=crypto.randomUUID();localStorage.setItem('karta-visitor-id',id);}return id;}catch{return crypto.randomUUID();}
+  });
 
   const [session,setSession]=useState(null);
   const [role,setRole]=useState(null);
@@ -114,7 +111,7 @@ function App(){
     const load=async()=>{
       setLoading(true);
       const {data,error}=await supabase.from('places').select('*').order('created_at',{ascending:false}).limit(1000);
-      if(alive&&!error&&data)setPlaces([...data,...demoPlaces]);
+      if(alive&&!error&&data)setPlaces(data);
       if(alive&&error)console.error('Не удалось загрузить места:',error);
       if(alive)setLoading(false);
     };
@@ -124,6 +121,42 @@ function App(){
       .subscribe();
     return()=>{alive=false;supabase.removeChannel(channel);};
   },[session]);
+
+  useEffect(()=>{
+    if(!supabase)return;
+    let alive=true;
+    const loadLikes=async()=>{
+      const {data,error}=await supabase.from('place_likes').select('place_id,visitor_id');
+      if(!alive||error){if(error)console.error('Не удалось загрузить лайки:',error);return;}
+      const counts={};const mine=[];
+      for(const row of data||[]){counts[row.place_id]=(counts[row.place_id]||0)+1;if(row.visitor_id===visitorId)mine.push(row.place_id);}
+      setLikeCounts(counts);setLikedPlaceIds(mine);
+    };
+    loadLikes();
+    const channel=supabase.channel('place-likes-live')
+      .on('postgres_changes',{event:'*',schema:'public',table:'place_likes'},()=>loadLikes())
+      .subscribe();
+    return()=>{alive=false;supabase.removeChannel(channel);};
+  },[visitorId]);
+
+  const toggleLike=async(place)=>{
+    if(!supabase||!place||likeBusy)return;
+    setLikeBusy(true);
+    const alreadyLiked=likedPlaceIds.includes(place.id);
+    try{
+      if(alreadyLiked){
+        const {error}=await supabase.from('place_likes').delete().eq('place_id',place.id).eq('visitor_id',visitorId);
+        if(error)throw error;
+        setLikedPlaceIds(ids=>ids.filter(id=>id!==place.id));
+        setLikeCounts(counts=>({...counts,[place.id]:Math.max(0,(counts[place.id]||0)-1)}));
+      }else{
+        const {error}=await supabase.from('place_likes').insert({place_id:place.id,visitor_id:visitorId});
+        if(error&&error.code!=='23505')throw error;
+        if(!error){setLikedPlaceIds(ids=>[...ids,place.id]);setLikeCounts(counts=>({...counts,[place.id]:(counts[place.id]||0)+1}));}
+      }
+    }catch(error){console.error(error);setNotice('Не удалось поставить лайк. Попробуй ещё раз.');}
+    finally{setLikeBusy(false);}
+  };
 
   useEffect(()=>{
     if(!query.trim()){setSuggestions([]);return;}
@@ -259,7 +292,7 @@ function App(){
   };
 
   const toggleHidden=async(place)=>{
-    if(!isModerator||place.demo)return;
+    if(!isModerator)return;
     const next=!place.is_hidden;
     const {data,error}=await supabase.from('places').update({is_hidden:next}).eq('id',place.id).select().single();
     if(error){setNotice(error.message||'Не удалось изменить видимость.');return;}
@@ -268,7 +301,7 @@ function App(){
   };
 
   const deletePlace=async(place)=>{
-    if(!isModerator||place.demo)return;
+    if(!isModerator)return;
     if(!window.confirm(`Удалить публикацию «${place.title}» без возможности восстановления?`))return;
     const {error}=await supabase.from('places').delete().eq('id',place.id);
     if(error){setNotice(error.message||'Не удалось удалить публикацию.');return;}
@@ -305,7 +338,7 @@ function App(){
     <main className="main-layout">
       <aside className={`sidebar ${mobilePanel?'show':''}`}>
         <div className="side-intro"><span className="eyebrow">АКТИВНЫЙ ОТДЫХ · НАШИ ОТКРЫТИЯ</span><h1>У каждого есть место,<br/><em>которым хочется поделиться</em></h1><p>Любимый парк, тихое озеро, необычный музей или маршрут выходного дня — добавляй места, которые вдохновляют.</p><button className="primary-btn" onClick={()=>beginAdd()}><Plus size={18}/> Добавить своё место</button></div>
-        <div className="side-stats"><div><b>{places.filter(p=>!p.demo).length+places.filter(p=>p.demo).length}</b><span>мест на карте</span></div><div><b>89</b><span>регионов страны</span></div></div>
+        <div className="side-stats"><div><b>{places.length}</b><span>мест на карте</span></div><div><b>89</b><span>регионов страны</span></div></div>
         <div className="filter-head"><div><span className="eyebrow">ИССЛЕДУЙ</span><h2>Выбери настроение</h2></div><SlidersHorizontal size={17}/></div>
         <div className="category-list"><button className={`category-chip ${category==='all'?'chosen':''}`} onClick={()=>setCategory('all')}><span className="category-dot all-dot"><Compass size={15}/></span>Все места</button>{categories.map(c=>{const Icon=c.icon;return <button key={c.id} className={`category-chip ${category===c.id?'chosen':''}`} onClick={()=>setCategory(category===c.id?'all':c.id)}><span className="category-dot" style={{'--cat':c.color}}><Icon size={15}/></span>{c.name}</button>;})}</div>
         <div className="places-head"><div><span className="eyebrow">НА КАРТЕ</span><h2>Интересные места <small>{visible.length}</small></h2></div></div>
@@ -318,8 +351,8 @@ function App(){
         <div className="map-topline"><div className="map-caption"><span className="live-dot"/> <b>Карта наших мест</b><span>·</span><span>{places.length} точек</span></div><div className="map-actions"><button onClick={()=>{setCategory('all');setQuery('');setSelected(null);}}><LocateFixed size={16}/> Обзор</button><button className={`map-add ${placing?'placing':''}`} onClick={()=>{if(placing){setPlacing(false);setChoosingLocation(false);}else beginPlacement();}}><Plus size={16}/> Добавить метку</button></div></div>
         <MapContainer center={[61.5,95]} zoom={3.25} minZoom={2.5} maxZoom={17} scrollWheelZoom zoomControl={true} className="russia-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><ClickToPlace enabled={placing} onPick={handleMapPick}/>{visible.map(p=><Marker key={p.id} position={[p.lat,p.lng]} icon={iconFor(p.category,selected?.id===p.id)} eventHandlers={{click:()=>setSelected(p)}}><Popup><div className="popup-card"><b>{p.title}</b><span>{p.town}</span><button onClick={()=>setSelected(p)}>Открыть место</button></div></Popup></Marker>)}<FlyTo place={selected}/></MapContainer>
         <div className="map-hint"><span className="hint-icon"><MapPin size={16}/></span><span><b>Есть место, которым хочется поделиться?</b><small>Отметь его на карте — пусть о нём узнают другие!</small></span><button onClick={beginPlacement}>Добавить <ArrowUpRight size={15}/></button></div>
-        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className={`detail-image ${((selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0]))?'zoomable':''}`} onClick={()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));if(urls.length)setLightbox({urls,index:0});}} style={{backgroundImage:(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])?`url(${selected.photo_urls?.[0]||selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}{(selected.photo_urls?.length||selected.photo_url||selected.photos?.length)&&<span className="zoom-hint">Нажми, чтобы увеличить</span>}</div>{(()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));return urls.length>1?<div className="detail-photo-strip">{urls.slice(1).map((url,index)=><button type="button" key={index} onClick={()=>setLightbox({urls,index:index+1})} aria-label={`Увеличить фотографию ${index+2}`}><img src={url} alt={`Фотография ${index+2}`}/></button>)}</div>:null;})()}<div className="detail-body"><span className="eyebrow">{(Array.isArray(selected.categories)&&selected.categories.length?selected.categories:[selected.category]).map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(' · ')||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-bottom"><span><Heart size={15}/> Место нашей карты</span><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
-          {isModerator&&!selected.demo&&<div className="moderator-tools"><button onClick={()=>beginEdit(selected)}><Pencil size={15}/> Редактировать</button><button onClick={()=>toggleHidden(selected)}>{selected.is_hidden?<Eye size={15}/>:<EyeOff size={15}/>} {selected.is_hidden?'Показать':'Скрыть'}</button><button className="danger-action" onClick={()=>deletePlace(selected)}><Trash2 size={15}/> Удалить</button></div>}
+        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className={`detail-image ${((selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0]))?'zoomable':''}`} onClick={()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));if(urls.length)setLightbox({urls,index:0});}} style={{backgroundImage:(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])?`url(${selected.photo_urls?.[0]||selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}{(selected.photo_urls?.length||selected.photo_url||selected.photos?.length)&&<span className="zoom-hint">Нажми, чтобы увеличить</span>}</div>{(()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));return urls.length>1?<div className="detail-photo-strip">{urls.slice(1).map((url,index)=><button type="button" key={index} onClick={()=>setLightbox({urls,index:index+1})} aria-label={`Увеличить фотографию ${index+2}`}><img src={url} alt={`Фотография ${index+2}`}/></button>)}</div>:null;})()}<div className="detail-body"><span className="eyebrow">{(Array.isArray(selected.categories)&&selected.categories.length?selected.categories:[selected.category]).map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(' · ')||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-bottom"><button type="button" className={`like-button ${likedPlaceIds.includes(selected.id)?'liked':''}`} onClick={()=>toggleLike(selected)} disabled={likeBusy} title={likedPlaceIds.includes(selected.id)?'Убрать лайк':'Поставить лайк'}><Heart size={17} fill={likedPlaceIds.includes(selected.id)?'currentColor':'none'}/><b>{likeCounts[selected.id]||0}</b><span>{likedPlaceIds.includes(selected.id)?'Нравится':'Нравится?'}</span></button><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
+          {isModerator&&<div className="moderator-tools"><button onClick={()=>beginEdit(selected)}><Pencil size={15}/> Редактировать</button><button onClick={()=>toggleHidden(selected)}>{selected.is_hidden?<Eye size={15}/>:<EyeOff size={15}/>} {selected.is_hidden?'Показать':'Скрыть'}</button><button className="danger-action" onClick={()=>deletePlace(selected)}><Trash2 size={15}/> Удалить</button></div>}
         </div></div>}
       </section>
     </main>
