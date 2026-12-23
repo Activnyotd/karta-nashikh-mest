@@ -33,14 +33,35 @@ const iconFor = (cat, active=false) => {
 function FlyTo({place}) { const map=useMap(); useEffect(()=>{if(place) map.flyTo([place.lat,place.lng], Math.max(map.getZoom(),9),{duration:1.1});},[place,map]); return null; }
 function ClickToPlace({enabled,onPick}) { useMapEvents({click(e){if(enabled) onPick({lat:e.latlng.lat,lng:e.latlng.lng});}}); return null; }
 function App(){
- const [places,setPlaces]=useState(demoPlaces); const [selected,setSelected]=useState(null); const [query,setQuery]=useState(''); const [suggestions,setSuggestions]=useState([]); const [category,setCategory]=useState('all'); const [modal,setModal]=useState(false); const [draft,setDraft]=useState(null); const [adding,setAdding]=useState(false); const [photo,setPhoto]=useState(null); const [photoPreview,setPhotoPreview]=useState(''); const [notice,setNotice]=useState(''); const [loading,setLoading]=useState(false); const [mobilePanel,setMobilePanel]=useState(false); const [placing,setPlacing]=useState(false); const [choosingLocation,setChoosingLocation]=useState(false);
+ const [places,setPlaces]=useState(demoPlaces); const [selected,setSelected]=useState(null); const [query,setQuery]=useState(''); const [suggestions,setSuggestions]=useState([]); const [category,setCategory]=useState('all'); const [modal,setModal]=useState(false); const [draft,setDraft]=useState(null); const [adding,setAdding]=useState(false); const [photo,setPhoto]=useState(null); const [photoPreview,setPhotoPreview]=useState(''); const [notice,setNotice]=useState(''); const [loading,setLoading]=useState(false); const [mobilePanel,setMobilePanel]=useState(false); const [placing,setPlacing]=useState(false); const [choosingLocation,setChoosingLocation]=useState(false); const [townSuggestions,setTownSuggestions]=useState([]); const [townSearchLoading,setTownSearchLoading]=useState(false);
  useEffect(()=>{if(!supabase)return; let alive=true; (async()=>{setLoading(true); const {data,error}=await supabase.from('places').select('*').order('created_at',{ascending:false}).limit(1000); if(alive&&!error&&data){setPlaces([...data,...demoPlaces]);} setLoading(false);})(); const channel=supabase.channel('places-live').on('postgres_changes',{event:'INSERT',schema:'public',table:'places'},payload=>setPlaces(p=>[payload.new,...p.filter(x=>x.id!==payload.new.id)] )).subscribe(); return()=>{alive=false;supabase.removeChannel(channel)};},[]);
  useEffect(()=>{if(!query.trim()){setSuggestions([]);return;} const timer=setTimeout(async()=>{try{const r=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=ru&limit=6&q=${encodeURIComponent(query)}`,{headers:{'Accept-Language':'ru'}});const d=await r.json();setSuggestions(d.map(x=>({name:x.name||x.display_name.split(',')[0],full:x.display_name,lat:+x.lat, lng:+x.lon})));}catch{setSuggestions([])}},450);return()=>clearTimeout(timer)},[query]);
- useEffect(()=>{if(!notice)return;const t=setTimeout(()=>setNotice(''),4200);return()=>clearTimeout(t)},[notice]);
+ useEffect(()=>{
+  if(!modal||!draft?.town?.trim()||draft.town.trim().length<2){setTownSuggestions([]);setTownSearchLoading(false);return;}
+  let cancelled=false;
+  const timer=setTimeout(async()=>{
+    setTownSearchLoading(true);
+    try{
+      const q=[draft.town.trim(),draft.region?.trim(),'Россия'].filter(Boolean).join(', ');
+      const response=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=ru&limit=6&q=${encodeURIComponent(q)}`,{headers:{'Accept-Language':'ru'}});
+      const results=await response.json();
+      if(!cancelled)setTownSuggestions(results.map(item=>({name:item.name||item.display_name.split(',')[0],full:item.display_name,lat:Number(item.lat),lng:Number(item.lon),region:item.address?.state||item.address?.region||''})));
+    }catch{if(!cancelled)setTownSuggestions([])}
+    finally{if(!cancelled)setTownSearchLoading(false)}
+  },500);
+  return()=>{cancelled=true;clearTimeout(timer)};
+},[modal,draft?.town,draft?.region]);
+const chooseDraftTown=(place)=>{
+  setDraft(current=>({...current,town:place.name,region:current.region||place.region||'',lat:place.lat,lng:place.lng}));
+  setTownSuggestions([]);
+  setSelected({lat:place.lat,lng:place.lng,title:place.name,town:place.name,searchOnly:true});
+  setNotice(`Найдено: ${place.full}. Координаты обновлены.`);
+};
+useEffect(()=>{if(!notice)return;const t=setTimeout(()=>setNotice(''),4200);return()=>clearTimeout(t)},[notice]);
  const visible=useMemo(()=>places.filter(p=>(category==='all'||p.category===category)&&(!query||`${p.title} ${p.town} ${p.region}`.toLowerCase().includes(query.toLowerCase()))),[places,category,query]);
  const chooseTown=(s)=>{setQuery(s.name);setSuggestions([]);setSelected({lat:s.lat,lng:s.lng,title:s.name,town:s.name,searchOnly:true});};
  const beginPlacement=()=>{setChoosingLocation(false);setPlacing(true);setNotice('Нажми на карту в том месте, которое хочешь отметить.');};
- const beginAdd=(point=null)=>{setPlacing(false);setChoosingLocation(false);setDraft({lat:point?.lat??selected?.lat??null,lng:point?.lng??selected?.lng??null,town:selected?.town||'',region:'',title:'',description:'',category:'nature'});setPhoto(null);setPhotoPreview('');setModal(true);setAdding(false);};
+ const beginAdd=(point=null)=>{setPlacing(false);setChoosingLocation(false);setDraft({lat:point?.lat??selected?.lat??null,lng:point?.lng??selected?.lng??null,town:selected?.town||'',region:'',title:'',description:'',category:'nature'});setPhoto(null);setPhotoPreview('');setTownSuggestions([]);setModal(true);setAdding(false);};
  const chooseDraftLocation=()=>{setChoosingLocation(true);setModal(false);setPlacing(true);setNotice('Выбери новое положение точки на карте. Все заполненные поля сохранятся.');};
  const handleMapPick=(point)=>{if(choosingLocation){setDraft(current=>({...current,...point}));setChoosingLocation(false);setPlacing(false);setModal(true);setNotice('Координаты обновлены. Проверь точку и опубликуй место.');}else{beginAdd(point);}};
  const resolveTownCoordinates=async(town,region='')=>{
@@ -87,7 +108,7 @@ const savePlace=async(e)=>{e.preventDefault(); if(!draft.title.trim()||!draft.de
   </main>
   {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(false)}}><form className="add-modal" onSubmit={savePlace}><div className="modal-head"><div><span className="eyebrow">ТВОЁ МЕСТО НА КАРТЕ</span><h2>Поделись своим местом</h2><p>Расскажи, почему это место стоит посетить и чем оно тебе запомнилось.</p></div><button type="button" className="detail-close" onClick={()=>setModal(false)}><X/></button></div>
    <label className="field-label">Как называется место?<input required maxLength="90" value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})} placeholder="Например, смотровая площадка…"/></label>
-   <label className="field-label">В каком населённом пункте находится?<input required maxLength="100" value={draft.town} onChange={e=>setDraft({...draft,town:e.target.value,lat:null,lng:null})} onBlur={updateTownCoordinates} placeholder="Город, село или посёлок"/></label>
+   <div className="field-label town-field">В каком населённом пункте находится?<input required maxLength="100" value={draft.town} onChange={e=>{setDraft({...draft,town:e.target.value,lat:null,lng:null});setSelected(null);}} placeholder="Начни вводить город или посёлок…"/>{townSearchLoading&&<small style={{display:'block',padding:'6px 2px',color:'#718078'}}>Ищем населённый пункт…</small>}{townSuggestions.length>0&&<div className="town-suggestions" style={{position:'relative',zIndex:30,marginTop:6,background:'#fff',border:'1px solid #dfe7df',borderRadius:10,boxShadow:'0 8px 24px rgba(30,60,40,.12)',maxHeight:190,overflowY:'auto'}}>{townSuggestions.map((place,index)=><button type="button" key={`${place.lat}-${place.lng}-${index}`} onClick={()=>chooseDraftTown(place)} style={{display:'block',width:'100%',padding:'10px 12px',border:0,borderBottom:'1px solid #edf1ed',background:'#fff',textAlign:'left',cursor:'pointer',color:'#34483b'}}><strong style={{display:'block',fontSize:13}}>{place.name}</strong><small style={{display:'block',fontSize:11,color:'#7b887e',marginTop:3}}>{place.full}</small></button>)}</div>}{draft.lat==null&&draft.town.trim().length>=2&&!townSearchLoading&&townSuggestions.length===0&&<small style={{display:'block',padding:'6px 2px',color:'#9a7652'}}>Не нашли? Уточни название или выбери точку вручную на карте.</small>}</div>
    <label className="field-label">Регион <input maxLength="100" value={draft.region||''} onChange={e=>setDraft({...draft,region:e.target.value,lat:null,lng:null})} onBlur={updateTownCoordinates} placeholder="Например, Ростовская область"/></label>
    <div className="field-label">Категория<div className="modal-categories">{categories.map(c=><button type="button" key={c.id} className={draft.category===c.id?'selected':''} onClick={()=>setDraft({...draft,category:c.id})}>{c.name}</button>)}</div></div>
    <label className="field-label">Почему сюда стоит приехать?<textarea required maxLength="600" rows="3" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})} placeholder="Что здесь особенного? Что понравилось именно тебе?"/></label>
