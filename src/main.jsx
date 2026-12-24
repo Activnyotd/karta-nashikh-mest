@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { createClient } from '@supabase/supabase-js';
 import { Search, Plus, MapPin, Compass, X, ArrowUpRight, SlidersHorizontal, Leaf, Mountain, Landmark, Waves, Tent, Sparkles, ImagePlus, LocateFixed, Heart, Menu, Info, CheckCircle2, ShieldCheck, LogOut, Pencil, Eye, EyeOff, Trash2, LockKeyhole } from 'lucide-react';
@@ -43,6 +43,8 @@ function ClickToPlace({enabled,onPick}) {
 function App(){
   const [places,setPlaces]=useState([]);
   const [selected,setSelected]=useState(null);
+  const [route,setRoute]=useState(null);
+  const [routeBusy,setRouteBusy]=useState(false);
   const [lightbox,setLightbox]=useState(null);
   const [query,setQuery]=useState('');
   const [suggestions,setSuggestions]=useState([]);
@@ -194,6 +196,49 @@ function App(){
   };
 
   useEffect(()=>{if(!notice)return;const t=setTimeout(()=>setNotice(''),4200);return()=>clearTimeout(t);},[notice]);
+
+  const sharePlace=async(place)=>{
+    const url=new URL(window.location.href);
+    url.search='';url.hash='';url.searchParams.set('place',place.id);
+    const shareData={title:place.title,text:`Посмотри это место на карте «Карта наших мест»: ${place.title}`,url:url.toString()};
+    try{
+      if(navigator.share) await navigator.share(shareData);
+      else if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(url.toString());setNotice('Ссылка на место скопирована. Можно отправлять её друзьям!');}
+      else {window.prompt('Скопируй ссылку на место:',url.toString());}
+    }catch(error){if(error?.name!=='AbortError')setNotice('Не удалось поделиться ссылкой. Попробуй ещё раз.');}
+  };
+
+  const buildRoute=async(place,mode='driving')=>{
+    if(!place||place.lat==null||place.lng==null)return;
+    if(!navigator.geolocation){setNotice('Браузер не поддерживает определение местоположения.');return;}
+    setRouteBusy(true);setRoute(null);
+    navigator.geolocation.getCurrentPosition(async(position)=>{
+      const start=[position.coords.longitude,position.coords.latitude];
+      const end=[Number(place.lng),Number(place.lat)];
+      const service=mode==='walking'?'routed-foot':'routed-car';
+      const profile=mode==='walking'?'driving':'driving';
+      try{
+        const response=await fetch(`https://routing.openstreetmap.de/${service}/route/v1/${profile}/${start[0]},${start[1]};${end[0]},${end[1]}?overview=full&geometries=geojson`);
+        if(!response.ok)throw new Error('Сервис маршрутов временно недоступен.');
+        const data=await response.json();
+        if(!data.routes?.length)throw new Error('Не удалось построить маршрут до этой точки.');
+        const found=data.routes[0];
+        setRoute({coordinates:found.geometry.coordinates.map(([lng,lat])=>[lat,lng]),distance:found.distance,duration:found.duration,mode,placeId:place.id});
+        setNotice('Маршрут построен. Синяя линия показывает путь до выбранного места.');
+      }catch(error){setNotice(error.message||'Не удалось построить маршрут.');}
+      finally{setRouteBusy(false);}
+    },(error)=>{
+      setRouteBusy(false);
+      setNotice(error.code===1?'Разреши доступ к местоположению в браузере, чтобы построить маршрут.':'Не удалось определить твоё местоположение. Проверь настройки геолокации.');
+    },{enableHighAccuracy:true,timeout:15000,maximumAge:60000});
+  };
+
+  useEffect(()=>{
+    const sharedId=new URLSearchParams(window.location.search).get('place');
+    if(!sharedId||!places.length)return;
+    const sharedPlace=places.find(place=>String(place.id)===sharedId);
+    if(sharedPlace){setSelected(sharedPlace);}
+  },[places]);
 
   const visible=useMemo(()=>places.filter(p=>
     (category==='all'||(Array.isArray(p.categories)&&p.categories.length?p.categories:[p.category]).includes(category))&&
@@ -349,9 +394,9 @@ function App(){
 
       <section className="map-area">
         <div className="map-topline"><div className="map-caption"><span className="live-dot"/> <b>Карта наших мест</b><span>·</span><span>{places.length} точек</span></div><div className="map-actions"><button onClick={()=>{setCategory('all');setQuery('');setSelected(null);}}><LocateFixed size={16}/> Обзор</button><button className={`map-add ${placing?'placing':''}`} onClick={()=>{if(placing){setPlacing(false);setChoosingLocation(false);}else beginPlacement();}}><Plus size={16}/> Добавить метку</button></div></div>
-        <MapContainer center={[61.5,95]} zoom={3.25} minZoom={2.5} maxZoom={17} scrollWheelZoom zoomControl={true} className="russia-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><ClickToPlace enabled={placing} onPick={handleMapPick}/>{visible.map(p=><Marker key={p.id} position={[p.lat,p.lng]} icon={iconFor(p.category,selected?.id===p.id)} eventHandlers={{click:()=>setSelected(p)}}><Popup><div className="popup-card"><b>{p.title}</b><span>{p.town}</span><button onClick={()=>setSelected(p)}>Открыть место</button></div></Popup></Marker>)}<FlyTo place={selected}/></MapContainer>
+        <MapContainer center={[61.5,95]} zoom={3.25} minZoom={2.5} maxZoom={17} scrollWheelZoom zoomControl={true} className="russia-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><ClickToPlace enabled={placing} onPick={handleMapPick}/>{visible.map(p=><Marker key={p.id} position={[p.lat,p.lng]} icon={iconFor(p.category,selected?.id===p.id)} eventHandlers={{click:()=>setSelected(p)}}><Popup><div className="popup-card"><b>{p.title}</b><span>{p.town}</span><button onClick={()=>setSelected(p)}>Открыть место</button></div></Popup></Marker>)}{route&&route.placeId===selected?.id&&<Polyline positions={route.coordinates} pathOptions={{color:'#3478d4',weight:5,opacity:.85}}/>}<FlyTo place={selected}/></MapContainer>
         <div className="map-hint"><span className="hint-icon"><MapPin size={16}/></span><span><b>Есть место, которым хочется поделиться?</b><small>Отметь его на карте — пусть о нём узнают другие!</small></span><button onClick={beginPlacement}>Добавить <ArrowUpRight size={15}/></button></div>
-        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className={`detail-image ${((selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0]))?'zoomable':''}`} onClick={()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));if(urls.length)setLightbox({urls,index:0});}} style={{backgroundImage:(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])?`url(${selected.photo_urls?.[0]||selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}{(selected.photo_urls?.length||selected.photo_url||selected.photos?.length)&&<span className="zoom-hint">Нажми, чтобы увеличить</span>}</div>{(()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));return urls.length>1?<div className="detail-photo-strip">{urls.slice(1).map((url,index)=><button type="button" key={index} onClick={()=>setLightbox({urls,index:index+1})} aria-label={`Увеличить фотографию ${index+2}`}><img src={url} alt={`Фотография ${index+2}`}/></button>)}</div>:null;})()}<div className="detail-body"><span className="eyebrow">{(Array.isArray(selected.categories)&&selected.categories.length?selected.categories:[selected.category]).map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(' · ')||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-bottom"><button type="button" className={`like-button ${likedPlaceIds.includes(selected.id)?'liked':''}`} onClick={()=>toggleLike(selected)} disabled={likeBusy} title={likedPlaceIds.includes(selected.id)?'Убрать лайк':'Поставить лайк'}><Heart size={17} fill={likedPlaceIds.includes(selected.id)?'currentColor':'none'}/><b>{likeCounts[selected.id]||0}</b><span>{likedPlaceIds.includes(selected.id)?'Нравится':'Нравится?'}</span></button><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
+        {selected&&!selected.searchOnly&&<div className="detail-card"><button className="detail-close" onClick={()=>setSelected(null)}><X size={17}/></button><div className={`detail-image ${((selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0]))?'zoomable':''}`} onClick={()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));if(urls.length)setLightbox({urls,index:0});}} style={{backgroundImage:(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])?`url(${selected.photo_urls?.[0]||selected.photo_url||selected.photos[0]})`:''}}>{!(selected.photo_urls?.[0]||selected.photo_url||selected.photos?.[0])&&<div className="image-placeholder"><Mountain size={35}/><span>Место ждёт свою фотографию</span></div>}{(selected.photo_urls?.length||selected.photo_url||selected.photos?.length)&&<span className="zoom-hint">Нажми, чтобы увеличить</span>}</div>{(()=>{const urls=selected.photo_urls?.length?selected.photo_urls:(selected.photo_url?[selected.photo_url]:(selected.photos||[]));return urls.length>1?<div className="detail-photo-strip">{urls.slice(1).map((url,index)=><button type="button" key={index} onClick={()=>setLightbox({urls,index:index+1})} aria-label={`Увеличить фотографию ${index+2}`}><img src={url} alt={`Фотография ${index+2}`}/></button>)}</div>:null;})()}<div className="detail-body"><span className="eyebrow">{(Array.isArray(selected.categories)&&selected.categories.length?selected.categories:[selected.category]).map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(' · ')||'ИНТЕРЕСНОЕ МЕСТО'}{selected.is_hidden?' · СКРЫТО':''}</span><h3>{selected.title}</h3><div className="detail-location"><MapPin size={14}/>{selected.town}{selected.region?`, ${selected.region}`:''}</div><p>{selected.description}</p><div className="detail-actions"><button type="button" className="share-place-btn" onClick={()=>sharePlace(selected)}><ArrowUpRight size={15}/> Поделиться</button><button type="button" className="route-place-btn" onClick={()=>buildRoute(selected,'driving')} disabled={routeBusy}><Compass size={15}/> {routeBusy?'Строим маршрут…':'Как добраться'}</button></div>{route&&route.placeId===selected.id&&<div className="route-info"><b>Маршрут построен</b><span>{(route.distance/1000).toFixed(1)} км · около {Math.max(1,Math.round(route.duration/60))} мин на автомобиле</span><button type="button" onClick={()=>setRoute(null)}>Убрать маршрут</button></div>}<div className="detail-bottom"><button type="button" className={`like-button ${likedPlaceIds.includes(selected.id)?'liked':''}`} onClick={()=>toggleLike(selected)} disabled={likeBusy} title={likedPlaceIds.includes(selected.id)?'Убрать лайк':'Поставить лайк'}><Heart size={17} fill={likedPlaceIds.includes(selected.id)?'currentColor':'none'}/><b>{likeCounts[selected.id]||0}</b><span>{likedPlaceIds.includes(selected.id)?'Нравится':'Нравится?'}</span></button><button onClick={()=>{setSelected(null);beginAdd();}}>Добавить рядом <Plus size={14}/></button></div>
           {isModerator&&<div className="moderator-tools"><button onClick={()=>beginEdit(selected)}><Pencil size={15}/> Редактировать</button><button onClick={()=>toggleHidden(selected)}>{selected.is_hidden?<Eye size={15}/>:<EyeOff size={15}/>} {selected.is_hidden?'Показать':'Скрыть'}</button><button className="danger-action" onClick={()=>deletePlace(selected)}><Trash2 size={15}/> Удалить</button></div>}
         </div></div>}
       </section>
